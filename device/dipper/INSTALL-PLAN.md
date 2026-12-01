@@ -119,10 +119,11 @@ writer for first install. It must check exactly one attached serial,
 and every image checksum before its dry run. It must then show the exact
 `boot` and `userdata` writes, the userdata erase consequence, and the
 guarded-rescue recovery command before requiring the typed codename. Write
-`userdata` first, using the `omamobile-root` label from `tools/build-rootfs`,
+`userdata` first, using the `omamobile-dipper` label from `tools/build-rootfs`,
 then write `boot`. The dry run must show the old label recorded at L2.
-Stop before writing if that record is missing, inconclusive, or shows
-`omamobile-root`.
+Stop before writing if that record is missing or inconclusive. The observed
+existing `omamobile-root` is acceptable only when the new image and initramfs
+both require `omamobile-dipper`.
 A cut-off between the writes leaves new `userdata` with the previous rescue
 in `boot`. The new initramfs must independently refuse any root without
 the expected label. An interruption during either write leaves no assumed bootable
@@ -152,7 +153,7 @@ limitation until its recovery policy and failure tests are reviewed.
 Build a production initramfs that mounts the installed ext4 root from
 `userdata`, verifies its expected label, and has the exact Dipper boot image's
 modules. For development, L1 checks that the image packs
-`/etc/omamobile-root-label` as `omamobile-root` and
+`/etc/omamobile-root-label` as `omamobile-dipper` and
 `/etc/omamobile-root-mode` as `persistent-development`.
 The no-USB-host behavior must not reboot into the same unverified
 single-slot image. On a missing USB host, failed root mount, or failed
@@ -192,8 +193,9 @@ or `ro=0`. Store the complete backup and checksum manifest off-repository.
 While still in guarded rescue, identify `userdata` by its GPT name, verify
 it is read-only, and run `dumpe2fs -h` against it. Record the filesystem
 label (including a confirmed absence of a label) with the backup on the
-laptop. If the read fails or the label is `omamobile-root`, stop. The
-installer uses this record because Dipper fastboot cannot read `userdata`.
+laptop. If the read fails, stop. The installer uses this record because
+Dipper fastboot cannot read `userdata`. The old label may be `omamobile-root`
+only when the new image and initramfs both require `omamobile-dipper`.
 
 ### L3. Attended install (persistent write; high risk; maintainer approval
 required)
@@ -255,7 +257,9 @@ current whole `boot` hash still matches the 2026-11-21 audit. See
 Read-only `dumpe2fs -h` found the existing `userdata` label is already
 `omamobile-root`. L2 therefore stopped before any install write. The proposed
 initramfs label cannot distinguish this old root from a new root after a
-cut-off between writing `userdata` and `boot`. The install design needs a new
-root identity that is checked in the image builder, initramfs and dry-run
-fixtures before L3. No flash or `userdata` write was attempted; the phone
+cut-off between writing `userdata` and `boot`. The offline implementation on
+`codex/dipper-root-identity` introduces `omamobile-dipper` and checks builder,
+installer and initramfs agreement, including rejection of the old root before
+fsck or mount. The single-slot writer, persistent boot image and dry-run
+fixtures remain required before L3. No flash or `userdata` write was attempted; the phone
 returned to fastboot through the rescue helper.
