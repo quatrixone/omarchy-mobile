@@ -126,6 +126,11 @@ conf=device/$DEVICE/device.conf
 DEVICE_PACKAGE=$(sed -n 's/^PACKAGE=\([a-z0-9-]*\)$/\1/p' "$conf")
 [[ -n $DEVICE_PACKAGE ]] || alarm_die "$conf has no PACKAGE"
 ROOTFS_PACKAGES=$(sed -n 's/^ROOTFS_PACKAGES="\(.*\)"$/\1/p' "$conf")
+ROOTFS_LABEL=$(sed -n 's/^ROOTFS_LABEL=\([a-z0-9-]*\)$/\1/p' "$conf")
+ROOTFS_LABEL=${ROOTFS_LABEL:-omamobile-root}
+[[ ( $DEVICE == dipper && $ROOTFS_LABEL == omamobile-dipper ) ||
+   ( $DEVICE != dipper && $ROOTFS_LABEL == omamobile-root ) ]] ||
+  alarm_die "$conf: unsupported ROOTFS_LABEL=$ROOTFS_LABEL"
 # Boot files in the device package: the kernel comes as a package
 KERNEL_PACKAGE=0
 grep -c 'OMAMOBILE_BOOT_FILES' "packages/$DEVICE_PACKAGE/install" >/dev/null 2>&1 && KERNEL_PACKAGE=1
@@ -179,7 +184,7 @@ docker run --rm --privileged --platform linux/arm64 \
   -v "$ROOT:/src:ro" -v "$ROOT/$outrel/repo:/repo:ro" -v "$modules:/modules:ro" \
   -v "$volume:/target" -v "$work:/out" -v "$ALARM_CACHE/pkg:/var/cache/pacman/pkg" \
   -e VERSION="$VERSION" -e DEVICE="$DEVICE" -e DEVICE_PACKAGE="$DEVICE_PACKAGE" \
-  -e ROOTFS_PACKAGES="$ROOTFS_PACKAGES" -e KERNEL_PACKAGE="$KERNEL_PACKAGE" \
+  -e ROOTFS_PACKAGES="$ROOTFS_PACKAGES" -e ROOTFS_LABEL="$ROOTFS_LABEL" -e KERNEL_PACKAGE="$KERNEL_PACKAGE" \
   -e KERNEL_RELEASE="$release" -e MODULES_SHA256="$(sha256sum < "$modules" | cut -d' ' -f1)" \
   -e GIT_COMMIT="$commit" -e ALARM_SHA256="$(sha256sum < "$ALARM_TARBALL" | cut -d' ' -f1)" \
   -e OMARCHY_CHANNEL="$OMARCHY_CHANNEL" -e CHANNEL="$CHANNEL" -e ALLOW_MISSING="$ALLOW_MISSING" \
@@ -197,7 +202,7 @@ alarm_say "Checking the image"
 # to hold those bytes: a stream compare, with no second copy on disk
 zstd -q -dc "$work/$name.img.zst" | cmp -s - "$work/rootfs.img" ||
   alarm_die "$name.img.zst doesn't unpack to the image that was built"
-tests/rootfs-smoke "$work/rootfs.img" "$work/$name.MANIFEST"
+tests/rootfs-smoke "$work/rootfs.img" "$work/$name.MANIFEST" "$ROOTFS_LABEL"
 # Publish only a complete, checked build. A failed rebuild leaves the old one.
 mv "$work/$name.img.zst" "$work/$name.MANIFEST" "$out/"
 mv "$work/$name.img.zst.sha256" "$out/"

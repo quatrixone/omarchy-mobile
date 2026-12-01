@@ -574,14 +574,18 @@ initramfs_config() {
     [[ $DEV_BRINGUP_PROBE == 1 ]] || die "BRINGUP_PROBE must be 1 or absent"
   fi
   if [[ -n ${DEV_INITRAMFS_ROOT_LABEL+x} ]]; then
-    [[ $DEV_INITRAMFS_ROOT_LABEL == omamobile-root ]] ||
-      die "INITRAMFS_ROOT_LABEL must be omamobile-root or absent"
+    [[ $DEV_INITRAMFS_ROOT_LABEL == omamobile-root || ( $DEVICE == dipper && $DEV_INITRAMFS_ROOT_LABEL == omamobile-dipper ) ]] ||
+      die "INITRAMFS_ROOT_LABEL must be omamobile-root (or omamobile-dipper for dipper)"
   fi
   if [[ -n ${DEV_INITRAMFS_ROOT_MODE+x} ]]; then
     [[ $DEV_INITRAMFS_ROOT_MODE == persistent-development || $DEV_INITRAMFS_ROOT_MODE == ram-rescue ]] ||
       die "INITRAMFS_ROOT_MODE must be persistent-development, ram-rescue or absent"
-    [[ ${DEV_INITRAMFS_ROOT_LABEL:-} == omamobile-root ]] ||
-      die "INITRAMFS_ROOT_MODE needs INITRAMFS_ROOT_LABEL=omamobile-root"
+    [[ -n ${DEV_INITRAMFS_ROOT_LABEL:-} ]] ||
+      die "INITRAMFS_ROOT_MODE needs INITRAMFS_ROOT_LABEL"
+    if [[ $DEVICE == dipper && $DEV_INITRAMFS_ROOT_MODE == persistent-development ]]; then
+      [[ $DEV_INITRAMFS_ROOT_LABEL == omamobile-dipper ]] ||
+        die "dipper persistent root needs INITRAMFS_ROOT_LABEL=omamobile-dipper"
+    fi
   fi
   if [[ -n ${DEV_INITRAMFS_USB_RECOVERY+x} ]]; then
     [[ $DEV_INITRAMFS_USB_RECOVERY == yes || $DEV_INITRAMFS_USB_RECOVERY == no ]] ||

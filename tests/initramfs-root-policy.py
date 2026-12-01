@@ -42,6 +42,19 @@ with tempfile.TemporaryDirectory() as tmp:
         out = pack('INITRAMFS_ROOT_LABEL=omamobile-root\nINITRAMFS_ROOT_MODE=' + mode +
                    '\nINITRAMFS_USB_RECOVERY=no\n', mode)
         assert [(out / n).read_text().strip() for n in names] == ['omamobile-root', mode, 'no']
+    (fixture / 'device/dipper').mkdir()
+    dipper = descriptor.replace('CODENAME=six', 'CODENAME=dipper')
+    (fixture / 'device/dipper/device.conf').write_text(dipper + '\nINITRAMFS_ROOT_LABEL=omamobile-dipper\nINITRAMFS_ROOT_MODE=persistent-development\n')
+    dipper_out = p / 'dipper-policy'
+    result = subprocess.run([str(fixture / 'bin/omamobile'), 'initramfs-config', str(dipper_out)],
+                            env={**os.environ, 'DEVICE': 'dipper'}, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert (dipper_out / 'omamobile-root-label').read_text() == 'omamobile-dipper\n'
+    (fixture / 'device/dipper/device.conf').write_text(dipper + '\nINITRAMFS_ROOT_LABEL=omamobile-root\nINITRAMFS_ROOT_MODE=persistent-development\n')
+    rejected = subprocess.run([str(fixture / 'bin/omamobile'), 'initramfs-config', str(p / 'dipper-old-policy')],
+                              env={**os.environ, 'DEVICE': 'dipper'}, capture_output=True, text=True)
+    assert rejected.returncode != 0 and 'omamobile-dipper' in rejected.stderr
+    pack('INITRAMFS_ROOT_LABEL=omamobile-dipper\n', 'other-device-dipper-label', False)
     for i, bad in enumerate(('INITRAMFS_ROOT_LABEL=wrong\n', 'INITRAMFS_ROOT_LABEL=""\n',
                              'INITRAMFS_ROOT_MODE=unknown\n', 'INITRAMFS_ROOT_MODE=ram-rescue\n',
                              'INITRAMFS_USB_RECOVERY=maybe\n')):

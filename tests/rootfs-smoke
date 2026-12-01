@@ -15,6 +15,7 @@ set -euo pipefail
 # debugfs and friends live in /sbin on Debian-like hosts
 export PATH=$PATH:/usr/sbin:/sbin
 img=${1:?usage: tests/rootfs-smoke IMAGE[.zst] [MANIFEST]}
+root_label=${3:-omamobile-root}
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$1"; }
 # Scratch space beside the image: it holds a full decompressed copy
@@ -35,8 +36,8 @@ d() { debugfs -R "$1" "$img" 2>/dev/null; }
 cat_() { d "cat $1"; }
 exists() { d "stat $1" | grep -c '^Inode:' >/dev/null; }
 
-[[ $(dumpe2fs -h "$img" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == omamobile-root ]] || fail "label omamobile-root"
-pass "ext4, label omamobile-root"
+[[ $(dumpe2fs -h "$img" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == "$root_label" ]] || fail "label $root_label"
+pass "ext4, label $root_label"
 
 passwd=$(cat_ /etc/passwd)
 grep -q '^root:' <<<"$passwd" || fail "/etc/passwd readable"

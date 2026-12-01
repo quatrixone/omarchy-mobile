@@ -483,7 +483,7 @@ grow_root() {
   local dev=$1 info part_bytes fs_bytes blocks bsize
   grep -q omamobile.noresize /proc/cmdline && return 0
   info=$(dumpe2fs -h "$dev" 2>/dev/null)
-  [ "$(echo "$info" | sed -n 's/^Filesystem volume name: *//p')" = omamobile-root ] || return 0
+  [ "$(echo "$info" | sed -n 's/^Filesystem volume name: *//p')" = "$(cat /etc/omamobile-root-label 2>/dev/null || echo omamobile-root)" ] || return 0
   blocks=$(echo "$info" | sed -n 's/^Block count: *//p')
   bsize=$(echo "$info" | sed -n 's/^Block size: *//p')
   part_bytes=$(blockdev --getsize64 "$dev" 2>/dev/null)
@@ -564,7 +564,7 @@ boot_arch() {
   # The descriptor packs this file only when it requests the root protection.
   if [ -e /etc/omamobile-root-label ]; then
     label=$(cat /etc/omamobile-root-label)
-    [ "$label" = omamobile-root ] || { say "arch: invalid root-label policy"; return 1; }
+    case "$label" in omamobile-root|omamobile-dipper) ;; *) say "arch: invalid root-label policy"; return 1 ;; esac
     info=$(dumpe2fs -h "$dev" 2>/dev/null) || { say "arch: userdata is not an ext4 root"; return 1; }
     [ "$(echo "$info" | sed -n 's/^Filesystem volume name: *//p')" = "$label" ] || {
       say "arch: userdata is not labelled $label"; return 1;

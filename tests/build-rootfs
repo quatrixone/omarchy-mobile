@@ -34,14 +34,15 @@ cat > "$t/bin/docker" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 [[ $1 == run ]] || exit 0
-work="" device="" channel="" kernel_package="" install_link=""
+work="" device="" channel="" kernel_package="" install_link="" rootfs_label=""
 while (($#)); do
   case $1 in
     -v) [[ $2 != *:/out ]] || work=${2%:/out}; shift ;;
     -e) [[ $2 != DEVICE=* ]] || device=${2#DEVICE=}
         [[ $2 != CHANNEL=* ]] || channel=${2#CHANNEL=}
         [[ $2 != KERNEL_PACKAGE=* ]] || kernel_package=${2#KERNEL_PACKAGE=}
-        [[ $2 != INSTALL_LINK=* ]] || install_link=${2#INSTALL_LINK=}; shift ;;
+        [[ $2 != INSTALL_LINK=* ]] || install_link=${2#INSTALL_LINK=}
+        [[ $2 != ROOTFS_LABEL=* ]] || rootfs_label=${2#ROOTFS_LABEL=}; shift ;;
   esac
   shift
 done
@@ -58,6 +59,7 @@ fi
 printf '%s\n' "$device" > "$work/rootfs.img"
 printf '%s\n' "$kernel_package" > "$T/kernel-package.$device"
 printf '%s\n' "$install_link" > "$T/install-link.$device"
+printf '%s\n' "$rootfs_label" > "$T/rootfs-label.$device"
 printf 'device: %s\nomamobile channel: %s\n' "$device" "$channel" > "$work/MANIFEST"
 EOF
 cat > "$R/tests/rootfs-smoke" <<'EOF'
@@ -65,7 +67,7 @@ cat > "$R/tests/rootfs-smoke" <<'EOF'
 set -euo pipefail
 [[ ${FAIL_SMOKE:-0} != 1 ]] || exit 1
 [[ $1 == */rootfs.img && -s $1 ]]
-[[ $(cat "$1") == first || $(cat "$1") == second ]]
+[[ $(cat "$1") == first || $(cat "$1") == second || $(cat "$1") == dipper ]]
 [[ $2 == "${1%/*}"/omamobile-rootfs-*-aarch64.MANIFEST && -s $2 ]]
 EOF
 real_sha256sum=$(command -v sha256sum)
@@ -98,6 +100,14 @@ for device in first second; do
   (cd "$R/out" && sha256sum -c "${image##*/}.sha256") >/dev/null
 done
 echo 'ok - different devices build concurrently; duplicate device/version is locked'
+[[ $(cat "$t/rootfs-label.first") == omamobile-root ]] || fail "default root label reaches the builder"
+mkdir -p "$R/device/dipper"
+cp "$R/device/first/device.conf" "$R/device/dipper/device.conf"
+sed -i 's/^CODENAME=first$/CODENAME=dipper/; s/^PACKAGE=omamobile-device-first$/PACKAGE=omamobile-device-dipper/' "$R/device/dipper/device.conf"
+echo ROOTFS_LABEL=omamobile-dipper >> "$R/device/dipper/device.conf"
+if DEVICE=dipper "$R/tools/build-rootfs" --version fixture > "$t/dipper.log" 2>&1; then
+  [[ $(cat "$t/rootfs-label.dipper") == omamobile-dipper ]] || fail "dipper root label reaches the builder"
+else cat "$t/dipper.log"; fail "dipper root image builds"; fi
 
 before=$(sha256sum "$R/out/omamobile-rootfs-first-fixture-aarch64.img.zst")
 if FAIL_BUILD=1 build first > "$t/failed.log" 2>&1; then fail "container failure propagates"; fi

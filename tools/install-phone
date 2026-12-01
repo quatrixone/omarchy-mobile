@@ -226,6 +226,10 @@ while IFS= read -r line || [[ -n $line ]]; do
 done < "$conf"
 CODENAME=${D[CODENAME]:-}
 [[ $CODENAME =~ ^[a-z0-9]+$ ]] || die "$conf: no CODENAME"
+ROOTFS_LABEL=${D[ROOTFS_LABEL]:-omamobile-root}
+[[ ( $CODENAME == dipper && $ROOTFS_LABEL == omamobile-dipper ) ||
+   ( $CODENAME != dipper && $ROOTFS_LABEL == omamobile-root ) ]] ||
+  die "$conf: unsupported ROOTFS_LABEL=$ROOTFS_LABEL"
 BOOT_UPDATE_AUTO_WRITE=${D[BOOT_UPDATE_AUTO_WRITE]-yes}
 [[ $BOOT_UPDATE_AUTO_WRITE == yes || $BOOT_UPDATE_AUTO_WRITE == no ]] ||\
   die "$conf: BOOT_UPDATE_AUTO_WRITE must be yes or no"
@@ -1202,8 +1206,8 @@ unset wifi_psk
 say "Preparing a local copy of the root image in $work"
 rm -f "$copy" "$sparse"
 zstd -q -d --sparse -f "$rootfs" -o "$copy"
-[[ $(dumpe2fs -h "$copy" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == omamobile-root ]] ||
-  die "$rootfs is not an Omamobile root image (label omamobile-root)"
+[[ $(dumpe2fs -h "$copy" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == "$ROOTFS_LABEL" ]] ||
+  die "$rootfs is not an Omamobile root image (label $ROOTFS_LABEL)"
 # debugfs's mkdir on a directory that already exists (a restored or
 # lived-in root) still allocates the inode, then fails to link it, which
 # leaves an unconnected directory: make only the missing ones.
