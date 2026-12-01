@@ -226,8 +226,9 @@ run passes; a rescue/NFS overlay is not a substitute.
   physical fastboot buttons and a laptop restore; there is no A/B fallback.
 - Writing `userdata` replaces Android's data and the prior Linux root. The
   owner must decide what user data needs preserving before installation.
-- The historical non-userdata backup has one unexplained mismatch and must
-  not be treated as a verified restore set for a first install.
+- The historical non-userdata backup had one unexplained `logfs` mismatch.
+  A fresh full read-only backup exists (L2 result below); the historical set
+  alone must not be used as the current restore set.
 - The 11-09 `boot` image belongs to the old installation; restoring it alone
   after replacing `userdata` does not restore a working system.
 - The boot update remains manual from fastboot until a safe single-slot
@@ -237,3 +238,24 @@ The first recovery step is `fastboot boot` of the guarded rescue image, which
 does not write a partition. Restoring a working system requires a separately
 reviewed complete restore or a verified reinstall. Neither has run, and this
 plan authorizes no phone operation.
+
+## 6. Results
+
+### 2026-12-01 — L2 stopped at the root-label gate
+
+The verified `06a8cc36…` rescue image RAM-booted on
+`7.3.0-rc6-omamobile-push1`. Six disks and 85 partitions read `ro=1`, and
+`/proc/iomem` reserved `0x85fc0000–0x8a8fffff`. All 84 non-`userdata`
+partitions were captured into a new private off-repository backup; byte
+counts and raw SHA-256 values matched a second read on the phone, gzip
+integrity checks passed, and the compressed manifest was verified. The
+current whole `boot` hash still matches the 2026-11-21 audit. See
+[NOTES.md](NOTES.md#2026-12-01--read-only-rescue-and-single-slot-install-stop).
+
+Read-only `dumpe2fs -h` found the existing `userdata` label is already
+`omamobile-root`. L2 therefore stopped before any install write. The proposed
+initramfs label cannot distinguish this old root from a new root after a
+cut-off between writing `userdata` and `boot`. The install design needs a new
+root identity that is checked in the image builder, initramfs and dry-run
+fixtures before L3. No flash or `userdata` write was attempted; the phone
+returned to fastboot through the rescue helper.
