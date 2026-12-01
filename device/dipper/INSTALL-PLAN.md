@@ -260,6 +260,10 @@ initramfs label cannot distinguish this old root from a new root after a
 cut-off between writing `userdata` and `boot`. The offline implementation on
 `codex/dipper-root-identity` introduces `omamobile-dipper` and checks builder,
 installer and initramfs agreement, including rejection of the old root before
-fsck or mount. The single-slot writer, persistent boot image and dry-run
-fixtures remain required before L3. No flash or `userdata` write was attempted; the phone
+fsck or mount. Commit `7c546dda` also adds the Dipper Android v1 image path
+behind an exact single-slot descriptor check; its offline fixture verifies
+the header and confirms that generic `flash`, `push` and `fastboot` refuse it.
+The published descriptor remains RAM-only. The single-slot writer, a full
+production image build and dry-run fixtures remain required before L3. No
+flash or `userdata` write was attempted; the phone
 returned to fastboot through the rescue helper.
