@@ -36,7 +36,8 @@ unsuffixed write through a generic command-line partition argument.
 - The bootloader reports product `dipper`, unlocked, a 64 MiB `boot`, and no
   `has-slot:boot` or `current-slot` variable. The current device descriptor is
   RAM-only and has an empty UFS writable allowlist. Read-only `fastboot getvar`
-  calls reconfirmed all five facts on 2026-12-01; no boot or write was issued.
+  calls reconfirmed all five facts on 2026-12-01, including the parser used by
+  the draft installer; no boot or write was issued.
 - The 2026-11-09 backup contains all 84 GPT partitions except `userdata`
   (there is no `super`). A guarded read-only comparison on 2026-11-19 matched
   83 of 84; only `logfs` differed. The mismatch's cause is unknown, so that
@@ -202,11 +203,30 @@ required)
 
 Confirm the backup gate, one pinned fastboot serial, product, unlocked state,
 and recovery-button procedure. Review the dry run and exact recovery command.
-Only then may the approved installer write `userdata` followed by `boot`; no
-other partition is in scope. RAM-boot the guarded rescue and hash the whole
-read-only `boot` partition over SSH before a normal boot. If any step fails,
-stop and use the buttons to reach fastboot, then RAM-boot rescue again. A
-fastboot OKAY alone is not a readback check.
+With a reviewed persistent descriptor and exact L1 artifacts, run the project
+installer with `--device dipper --images <images> --rootfs <rootfs.img.zst>
+--backup <fresh-backup> --rescue <verified-rescue/boot.img> --serial <serial>
+--ssh-key <private-key> --known-hosts <pinned-rescue-host-keys>
+--firstboot-conf <mode-600-file> --dry-run`. The firstboot file follows
+`omamobile-firstboot --check`; its `SSH_KEY` must match the private key.
+Expect a listing of exactly `flash userdata`, `flash boot`, and RAM boot of
+the rescue image, with no phone write in this dry run. Stop if any file,
+descriptor, fastboot variable, old root label or recovery key differs. The
+dry run saves a receipt binding the inputs and serial; the write run refuses
+without the matching receipt. The rollback at this stage is simply to leave
+fastboot without writing.
+
+For the attended write, use the same command without `--dry-run`, type
+`dipper`, and do not interrupt it. It pads `boot.img` to the measured 64 MiB
+partition, flashes userdata first, then boot, RAM-boots the verified rescue
+and hashes the entire read-only boot partition. It also checks the
+read-only userdata ext4 label and filesystem. Expect the full boot hash and
+the `omamobile-dipper` root label to match before leaving rescue. A mismatch,
+lost SSH or failed flash stops
+before normal boot. Use Volume Down + Power to return to fastboot and RAM-boot
+the rescue image; do not assume the incomplete installation can start.
+No other partition is in scope. A fastboot OKAY alone is not a readback
+check.
 
 ### L4. First persistent boot (high risk; separate approval required)
 
@@ -255,7 +275,8 @@ current whole `boot` hash still matches the 2026-11-21 audit. See
 [NOTES.md](NOTES.md#2026-12-01--read-only-rescue-and-single-slot-install-stop).
 
 Read-only `dumpe2fs -h` found the existing `userdata` label is already
-`omamobile-root`. L2 therefore stopped before any install write. The proposed
+`omamobile-root`, recorded in the private backup's mode-600
+`userdata-label.txt`. L2 therefore stopped before any install write. The proposed
 initramfs label cannot distinguish this old root from a new root after a
 cut-off between writing `userdata` and `boot`. The offline implementation on
 `codex/dipper-root-identity` introduces `omamobile-dipper` and checks builder,
@@ -263,7 +284,12 @@ installer and initramfs agreement, including rejection of the old root before
 fsck or mount. Commit `7c546dda` also adds the Dipper Android v1 image path
 behind an exact single-slot descriptor check; its offline fixture verifies
 the header and confirms that generic `flash`, `push` and `fastboot` refuse it.
-The published descriptor remains RAM-only. The single-slot writer, a full
-production image build and dry-run fixtures remain required before L3. No
-flash or `userdata` write was attempted; the phone
+The published descriptor remains RAM-only. Commit `6ae7e5c2` adds a draft
+Dipper-only writer in
+`tools/dipper/install-phone` is reached through `tools/install-phone` only
+after a persistent descriptor is selected. Its offline fastboot fixture covers
+one pinned phone, write order, RAM rescue, full-partition readback, and
+refusal on several failures. It has not been run against the phone. A full
+production image build and an attended dry run remain required before L3.
+No flash or `userdata` write was attempted; the phone
 returned to fastboot through the rescue helper.
