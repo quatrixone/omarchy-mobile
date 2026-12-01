@@ -300,8 +300,14 @@ and four Qualcomm packages built from upstream PR #502. A rootfs build with
 the RAM-only package 0.1.6 completed: ext4 label `omamobile-dipper`, matching
 kernel modules, image hash, and all rootfs smoke checks passed. It is a build
 check, not the install image. A second build with the persistent development
-package 0.1.7 is required before an attended L3 write; an installed-system
-boot check follows that write.
+package 0.1.7 was also built and passed rootfs smoke checks. Its real
+`tools/install-phone --verify-only` run checked the backup, rescue image,
+firstboot answers, rootfs, boot image and sparse conversion without contacting
+the phone. It still carries Mesa 1.4 without Freedreno. Upstream [PR #1140](https://github.com/derekross/omamobile/pull/1140)
+adds Freedreno and Turnip, so a separate Dipper 0.1.8 package requests
+`vulkan-freedreno`, and a rootfs with Mesa 1.5 must be built and verified
+before an attended L3 write. An installed-system boot check follows that
+write.
 An offline persistent initramfs with `qcom-wdt` and a 22.3 MB Android v1 boot
 image were built. A separate RAM test variant enabled USB rescue and booted
 on the phone without flashing: SSH reported the expected kernel release,
@@ -309,3 +315,8 @@ the watchdog feeder ran, `boot` stayed read-only, only `userdata` was writable,
 and the old root label was rejected. The phone returned to fastboot. This
 does not validate the final `INITRAMFS_USB_RECOVERY=no` image or a freshly
 flashed root.
+The new RAM test image's `reboot-to bootloader` restarted into the existing
+guarded rescue rather than fastboot. That rescue image's own helper reached
+fastboot. The rescue image was separately booted from its verified local
+SHA-256, its USB SSH host key was pinned for installer readback, and its
+`boot` and `userdata` partitions were read-only.
