@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline Android v1 image and single-slot write refusal.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+r=$t/repo k=$t/kernel
+mkdir -p "$r/bin" "$r/tools/dipper" "$r/device/dipper" "$k/arch/arm64/boot/dts/qcom" "$k/images"
+cp bin/omamobile "$r/bin/"
+cp tools/dipper/build-boot.py "$r/tools/dipper/"
+printf 'DEVICE="${DEVICE:-dipper}"\nSRC_DIR=/nonexistent\n' > "$r/omamobile.conf"
+cp device/dipper/device.conf "$r/device/dipper/"
+cat >> "$r/device/dipper/device.conf" <<'EOF'
+BOOT_METHOD=android-v1
+INSTALL_SLOT=single
+BOOT_IMAGES=boot
+UFS_RW=userdata
+DTB=qcom/sdm845-xiaomi-dipper.dtb
+INITRAMFS_INIT=/initramfs/init
+INITRAMFS_ROOT_LABEL=omamobile-dipper
+INITRAMFS_ROOT_MODE=persistent-development
+INITRAMFS_USB_RECOVERY=no
+DTB_OVERLAYS=""
+EOF
+printf 'kernel' > "$k/arch/arm64/boot/Image"
+printf '\xd0\x0d\xfe\xedfake-dtb' > "$k/arch/arm64/boot/dts/qcom/sdm845-xiaomi-dipper.dtb"
+printf 'ramdisk' > "$k/initramfs.cpio.lz4"
+run() { (cd "$r" && KERNEL_OUT=$k bin/omamobile "$@") > "$t/log" 2>&1; }
+run images || { cat "$t/log"; exit 1; }
+[[ $(cat "$k/images/DEVICE") == dipper && -s "$k/images/boot.img" ]]
+python3 - "$k/images/boot.img" <<'PY'
+import struct, sys
+from pathlib import Path
+data = Path(sys.argv[1]).read_bytes()
+assert data[:8] == b'ANDROID!'
+assert struct.unpack_from('<I', data, 8 + 8 * 4)[0] == 1
+assert len(data) < 64 * 1024 * 1024
+PY
+for command in flash push fastboot; do
+  if run "$command"; then echo "not ok - $command accepted single-slot image" >&2; exit 1; fi
+  grep -q 'refuses android-v1' "$t/log"
+done
+sed -i 's/^UFS_RW=userdata$/UFS_RW="boot userdata"/' "$r/device/dipper/device.conf"
+if run images; then echo 'not ok - boot writable from the phone' >&2; exit 1; fi
+grep -q 'userdata-only guard' "$t/log"
+echo 'ok - Dipper v1 image and single-slot guard; generic flash, push and fastboot refuse it'

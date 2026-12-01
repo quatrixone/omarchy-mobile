@@ -476,7 +476,7 @@ fi
 
 # First boot of a flashed root image (tools/install-phone): the image is a
 # few GB, so grow its file system to the whole userdata partition before
-# mounting it. Only an Omamobile root (label omamobile-root) that is
+# mounting it. Only a root with the expected device label that is
 # more than 64 MiB smaller than its partition, so it happens once; a root
 # installed any other way is left alone. omamobile.noresize skips it.
 grow_root() {
