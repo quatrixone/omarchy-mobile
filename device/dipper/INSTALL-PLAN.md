@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Xiaomi Mi 8 (`dipper`) single-slot install plan
 
-Status (2026-12-01): **design only; no persistent installer or updater is
-implemented.** The device descriptor remains `BOOT_METHOD=ram-only`. The
+Status (2026-12-01): **development installer implemented off this plan branch;
+no persistent image flashed or installed-system boot verified.** The published
+device descriptor remains `BOOT_METHOD=ram-only`. The
 maintainer accepted the recorded 2026-11-19 hand flash, permits read-only NFS
 boots, and requires every future write to use project tools. This plan does
 not authorize a phone operation.
@@ -293,3 +294,18 @@ refusal on several failures. It has not been run against the phone. A full
 production image build and an attended dry run remain required before L3.
 No flash or `userdata` write was attempted; the phone
 returned to fastboot through the rescue helper.
+
+The local signed development repository contains the Dipper runtime package
+and four Qualcomm packages built from upstream PR #502. A rootfs build with
+the RAM-only package 0.1.6 completed: ext4 label `omamobile-dipper`, matching
+kernel modules, image hash, and all rootfs smoke checks passed. It is a build
+check, not the install image. A second build with the persistent development
+package 0.1.7 is required before an attended L3 write; an installed-system
+boot check follows that write.
+An offline persistent initramfs with `qcom-wdt` and a 22.3 MB Android v1 boot
+image were built. A separate RAM test variant enabled USB rescue and booted
+on the phone without flashing: SSH reported the expected kernel release,
+the watchdog feeder ran, `boot` stayed read-only, only `userdata` was writable,
+and the old root label was rejected. The phone returned to fastboot. This
+does not validate the final `INITRAMFS_USB_RECOVERY=no` image or a freshly
+flashed root.
