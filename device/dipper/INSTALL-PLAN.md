@@ -2,8 +2,13 @@
 # Xiaomi Mi 8 (`dipper`) single-slot install plan
 
 Status (2026-12-01): **development installer implemented off this plan branch;
-no persistent image flashed or installed-system boot verified.** The published
-device descriptor remains `BOOT_METHOD=ram-only`. The
+first install is incomplete and no installed-system boot is verified.** During
+the authorized install attempt, fastboot reported all 12 sparse `userdata`
+chunks written successfully. The installer then stopped at its post-write
+product check, before writing `boot`; no post-write userdata label or filesystem
+readback was obtained. After a host USB reset, the phone stopped enumerating and
+needs physical reconnection before recovery can continue. The published device
+descriptor remains `BOOT_METHOD=ram-only`. The
 maintainer accepted the recorded 2026-11-19 hand flash, permits read-only NFS
 boots, and requires every future write to use project tools. This plan does
 not authorize a phone operation.
