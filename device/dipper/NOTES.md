@@ -5,6 +5,39 @@ Facts only, each read off the phone. Captures remain outside the repository
 because they contain device identifiers and Wi-Fi keys; this file records only
 the facts needed for review.
 
+## 2026-12-01 — read-only rescue and single-slot install stop
+
+With the handset in fastboot, `getvar` reported product `dipper`, unlocked
+`yes`, a 64 MiB `boot`, and no OS slot variables. The known rescue image
+`06a8cc368ce86ae6ba570208d0291c642f143019283dd0a88d99ef2365d746b3`
+passed its local checksum check. Its Android v1 header and packed DTB were
+read offline; the DTB contains both removed-region reservations. The verified
+2026-11-09 non-userdata backup (84 images) and the separate 2026-11-14
+file-level userdata archive also passed their local checksum checks.
+
+`fastboot boot` started that rescue image without a partition write. Its
+kernel was `7.3.0-rc6-omamobile-push1`, root mode `ram-rescue`. All six UFS
+disk flags and all 85 partition flags read `ro=1`; `/proc/iomem` reserved
+`0x85fc0000–0x8a8fffff`. The guard reported itself running. An initial SSH
+attempt used the wrong key; the rescue-specific private key authenticated.
+The watchdog feeder was not independently confirmed.
+
+From that guarded session a fresh, private off-repository backup read all 84
+non-`userdata` partitions. Every transferred byte count and raw SHA-256
+matched a second hash of the source partition on the phone; every compressed
+file passed `gzip -t`, and the 84-file manifest passed `sha256sum -c`. The
+backup directory and files are mode 700 and 600. The complete current `boot`
+partition hash is
+`2453231cb158f8cea115fc998a9e3c8075e564c33182b2e234e6bbabe6c3cf88`,
+the same as the 2026-11-21 audit.
+
+The read-only `dumpe2fs -h` check found that `userdata` is already labelled
+`omamobile-root`. This triggers the explicit stop in INSTALL-PLAN L2: an
+install image with the same label could start the old root after an
+interrupted write. No flash or userdata write was attempted. The rescue's
+`/usr/local/bin/reboot-to bootloader` returned the phone to fastboot; its
+SSH client did not exit after the USB disconnect and was stopped on the host.
+
 
 
 
