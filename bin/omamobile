@@ -1003,6 +1003,7 @@ cmd_images() {
       die "Dipper boot image build failed"
     rm -f "$img/Image.gz"
     printf '%s\n' "$DEV_CODENAME" > "$img/DEVICE"
+    cat "$KERNEL_OUT/include/config/kernel.release" > "$img/KERNEL_RELEASE"
     sha256sum "$img/boot.img"
     return 0
   fi

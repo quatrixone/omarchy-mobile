@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Development first install for Dipper's single boot partition. Run through
+# tools/install-phone --device dipper. Leaves the phone in RAM rescue after a
+# verified write; a normal boot is a separate attended step.
+set -euo pipefail
+export PATH="$PATH:/usr/sbin:/sbin"
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+die() { echo "error: $*" >&2; exit 1; }
+descriptor=$repo/device/dipper/device.conf
+for line in BOOT_METHOD=android-v1 INSTALL_SLOT=single BOOT_IMAGES=boot \
+            UFS_RW=userdata ROOTFS_LABEL=omamobile-dipper \
+            INITRAMFS_ROOT_LABEL=omamobile-dipper \
+            INITRAMFS_ROOT_MODE=persistent-development INITRAMFS_USB_RECOVERY=no; do
+  [[ $(grep -Fxc "$line" "$descriptor") == 1 &&
+     $(grep -c "^${line%%=*}=" "$descriptor") == 1 ]] || die "Dipper descriptor lacks exactly one $line"
+done
+images="" rootfs="" backup="" rescue="" serial="" key="" known_hosts="" firstboot="" work="" dry=0 verify=0
+while (($#)); do
+  case $1 in
+    --device) [[ ${2:-} == dipper ]] || die "only --device dipper"; shift ;;
+    --images) images=${2:?}; shift ;;
+    --rootfs) rootfs=${2:?}; shift ;;
+    --backup) backup=${2:?}; shift ;;
+    --rescue) rescue=${2:?}; shift ;;
+    --serial) serial=${2:?}; shift ;;
+    --ssh-key) key=${2:?}; shift ;;
+    --known-hosts) known_hosts=${2:?}; shift ;;
+    --firstboot-conf) firstboot=${2:?}; shift ;;
+    --work) work=${2:?}; shift ;;
+    --dry-run) dry=1 ;;
+    --verify-only) verify=1 ;;
+    *) die "unknown argument $1" ;;
+  esac
+  shift
+done
+[[ -n $images && -n $rootfs && -n $backup && -n $rescue && -n $key && -n $known_hosts && -n $firstboot ]] ||
+  die "need --images, --rootfs, --backup, --rescue, --ssh-key, --known-hosts and --firstboot-conf"
+[[ -n $serial || $verify == 1 ]] || die "need --serial for one pinned fastboot phone"
+[[ $serial =~ ^[A-Za-z0-9._:-]*$ ]] || die "bad fastboot serial"
+[[ $(cat "$images/DEVICE" 2>/dev/null) == dipper ]] || die "images are not for dipper"
+release=$(cat "$images/KERNEL_RELEASE" 2>/dev/null) || die "images lack KERNEL_RELEASE"
+[[ $release =~ ^[A-Za-z0-9._+-]+$ ]] || die "bad kernel release in images"
+[[ -f $images/boot.img && -f $images/BOOT-MANIFEST.json ]] || die "missing Dipper boot image or manifest"
+[[ -f $rootfs && -f $rootfs.sha256 ]] || die "root image needs its .sha256"
+[[ -f $rescue && -f $(dirname "$rescue")/SHA256SUMS ]] || die "guarded rescue needs its SHA256SUMS"
+[[ -f $backup/SHA256SUMS && -f $backup/userdata-label.txt ]] || die "backup needs SHA256SUMS and the read-only userdata label record"
+[[ $(cat "$backup/userdata-label.txt") == omamobile-root ]] || die "this first-install path expects the recorded old omamobile-root label"
+[[ $(grep -c '\.img\.gz$' "$backup/SHA256SUMS") == 84 ]] || die "backup must contain all 84 non-userdata partition images"
+awk '{if ($2 !~ /^[A-Za-z0-9_-]+[.]img[.]gz$/ || seen[$2]++) exit 1; if ($2 == "boot.img.gz") boot++} END {if (NR != 84 || boot != 1) exit 1}' "$backup/SHA256SUMS" ||
+  die "backup names are missing, duplicated or unsafe"
+(cd "$backup" && sha256sum -c --status SHA256SUMS) || die "backup checksum failure"
+(cd "$(dirname "$rescue")" && sha256sum -c --status SHA256SUMS) || die "rescue checksum failure"
+(cd "$(dirname "$rootfs")" && sha256sum -c --status "$(basename "$rootfs").sha256") || die "root image checksum failure"
+python3 -I - "$images/boot.img" "$images/BOOT-MANIFEST.json" <<'PY' || die "invalid Dipper Android v1 boot image"
+import hashlib, json, struct, sys
+from pathlib import Path
+data = Path(sys.argv[1]).read_bytes()
+m = json.loads(Path(sys.argv[2]).read_text())
+assert m['device'] == 'dipper' and m['header_version'] == 1
+assert data[:8] == b'ANDROID!' and struct.unpack_from('<I', data, 40)[0] == 1
+assert len(data) == m['boot_bytes'] and len(data) <= 64 * 1024 * 1024
+assert hashlib.sha256(data).hexdigest() == m['boot_sha256']
+PY
+[[ -r $key && -r $known_hosts && -s $known_hosts && -r $firstboot ]] ||
+  die "SSH private key, pinned rescue known_hosts and firstboot file must be readable"
+[[ $(stat -c %a "$firstboot") == 600 ]] || die "firstboot file must be mode 600"
+OMAMOBILE_FIRSTBOOT_ROOT=$repo "$repo/packages/omamobile-firstboot/bin/omamobile-firstboot" --check "$firstboot" ||
+  die "firstboot file failed its own validation"
+public=$(ssh-keygen -y -f "$key") || die "cannot read the SSH private key"
+[[ $(sed -n 's/^SSH_KEY=//p' "$firstboot" | cut -d' ' -f1-2) == "$(cut -d' ' -f1-2 <<<"$public")" ]] ||
+  die "firstboot SSH key differs from the rescue login key"
+
+work=${work:-$HOME/.cache/omamobile-dipper-install}
+[[ ! -L $work ]] || die "work directory must not be a symlink"
+mkdir -p "$work"
+chmod 700 "$work"
+work_real=$(realpath "$work")
+for input in "$images" "$rootfs" "$backup" "$rescue" "$key" "$known_hosts" "$firstboot"; do
+  [[ $(realpath "$input") != "$work_real"/* ]] || die "input $input must be outside the scratch work directory"
+done
+exec {lock}>"$work/.install.lock"
+flock -n "$lock" || die "another Dipper installer uses $work"
+rm -f "$work"/root.*.img "$work/root.simg" "$work/boot-padded.img" \
+  "$work/authorized_keys" "$work/boot-update.conf" \
+  "$work/ramdisk.lz4" "$work/ramdisk.cpio"
+copy=$(mktemp "$work/root.XXXXXXXX.img")
+sparse=$work/root.simg
+padded=$work/boot-padded.img
+boot_conf=$work/boot-update.conf
+pubfile=$work/authorized_keys
+cleanup() { rm -f "$copy" "$sparse" "$padded" "$boot_conf" "$pubfile" "$work/ramdisk.lz4" "$work/ramdisk.cpio"; }
+trap cleanup EXIT
+zstd -q -d --sparse -f "$rootfs" -o "$copy"
+(cd "$(dirname "$rootfs")" && sha256sum -c --status "$(basename "$rootfs").sha256") ||
+  die "root archive changed while preparing the image"
+[[ $(dumpe2fs -h "$copy" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == omamobile-dipper ]] ||
+  die "root image is not labelled omamobile-dipper"
+root_manifest=$(debugfs -R 'cat /usr/share/omamobile/rootfs/MANIFEST' "$copy" 2>/dev/null) ||
+  die "root image has no Omamobile MANIFEST"
+grep -q '^device: dipper (omamobile-device-dipper)' <<<"$root_manifest" ||
+  die "root image MANIFEST is not for dipper"
+[[ $(sed -n 's/^kernel modules: \([^ ]*\) .*/\1/p' <<<"$root_manifest") == "$release" ]] ||
+  die "root image modules do not match the boot image kernel $release"
+python3 -I - "$images/boot.img" "$work/ramdisk.lz4" <<'PY' || die "cannot extract Dipper initramfs"
+import struct, sys
+from pathlib import Path
+data = Path(sys.argv[1]).read_bytes()
+kernel, ramdisk = struct.unpack_from('<II', data, 8)[0], struct.unpack_from('<I', data, 16)[0]
+page = struct.unpack_from('<I', data, 36)[0]
+assert page == 4096 and kernel > 0 and ramdisk > 0
+offset = page + (kernel + page - 1) // page * page
+assert offset + ramdisk <= len(data)
+Path(sys.argv[2]).write_bytes(data[offset:offset + ramdisk])
+PY
+lz4 -dc "$work/ramdisk.lz4" > "$work/ramdisk.cpio" || die "Dipper initramfs is not lz4"
+python3 -I - "$work/ramdisk.cpio" <<'PY' || die "Dipper initramfs policy is unsafe"
+import sys
+from pathlib import Path
+data, pos, found = Path(sys.argv[1]).read_bytes(), 0, {}
+while pos + 110 <= len(data):
+    if data[pos:pos + 6] not in (b'070701', b'070702'):
+        if data[pos:pos + 1] == b'\0':
+            pos += 1
+            continue
+        raise SystemExit('invalid cpio header')
+    size = int(data[pos + 54:pos + 62], 16)
+    namesize = int(data[pos + 94:pos + 102], 16)
+    name = data[pos + 110:pos + 109 + namesize].decode('utf-8', 'replace').lstrip('./')
+    start = (pos + 110 + namesize + 3) & ~3
+    if start + size > len(data):
+        raise SystemExit('truncated cpio entry')
+    found[name] = data[start:start + size]
+    pos = (start + size + 3) & ~3
+assert found.get('etc/omamobile-root-label') == b'omamobile-dipper\n'
+assert found.get('etc/omamobile-root-mode') == b'persistent-development\n'
+assert found.get('etc/omamobile-usb-recovery') == b'no\n'
+assert found.get('etc/omamobile-ufs-rw') == b'userdata\n'
+assert 'etc/omamobile-nfsroot' not in found
+PY
+rm -f "$work/ramdisk.lz4" "$work/ramdisk.cpio"
+printf 'AUTO_WRITE=no\n' > "$boot_conf"
+sed -n 's/^SSH_KEY=//p' "$firstboot" > "$pubfile"
+dq() { printf '"%s"' "${1//\"/\"\"}"; }
+mkdirs=""
+for d in /etc/omamobile /root/.ssh; do
+  debugfs -R "stat $d" "$copy" 2>/dev/null | grep -c '^Inode:' >/dev/null || mkdirs+="mkdir $d"$'\n'
+done
+debugfs -w -f - "$copy" >/dev/null 2>&1 <<EOF || die "cannot provision root image"
+${mkdirs}
+rm /etc/omamobile/firstboot.conf
+write $(dq "$firstboot") /etc/omamobile/firstboot.conf
+sif /etc/omamobile/firstboot.conf mode 0100600
+sif /etc/omamobile/firstboot.conf uid 0
+sif /etc/omamobile/firstboot.conf gid 0
+rm /etc/omamobile/boot-update.conf
+write $(dq "$boot_conf") /etc/omamobile/boot-update.conf
+sif /etc/omamobile/boot-update.conf mode 0100644
+sif /etc/omamobile/boot-update.conf uid 0
+sif /etc/omamobile/boot-update.conf gid 0
+sif /root/.ssh mode 040700
+sif /root/.ssh uid 0
+sif /root/.ssh gid 0
+rm /root/.ssh/authorized_keys
+write $(dq "$pubfile") /root/.ssh/authorized_keys
+sif /root/.ssh/authorized_keys mode 0100600
+sif /root/.ssh/authorized_keys uid 0
+sif /root/.ssh/authorized_keys gid 0
+EOF
+cmp -s <(debugfs -R 'cat /etc/omamobile/firstboot.conf' "$copy" 2>/dev/null) "$firstboot" || die "firstboot provision mismatch"
+cmp -s <(debugfs -R 'cat /etc/omamobile/boot-update.conf' "$copy" 2>/dev/null) "$boot_conf" || die "update policy mismatch"
+cmp -s <(debugfs -R 'cat /root/.ssh/authorized_keys' "$copy" 2>/dev/null) "$pubfile" || die "SSH key provision mismatch"
+e2fsck -fn "$copy" >/dev/null 2>&1 || die "provisioned root image does not check clean"
+img2simg "$copy" "$sparse" || die "cannot convert root image to sparse fastboot format"
+cp "$images/boot.img" "$padded"
+[[ $(sha256sum "$padded" | cut -d' ' -f1) == $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["boot_sha256"])' "$images/BOOT-MANIFEST.json") ]] ||
+  die "boot image changed during preparation"
+truncate -s 67108864 "$padded"
+if ((verify)); then echo "Files verified; phone not contacted"; exit 0; fi
+
+fastboot=${FASTBOOT:-fastboot}
+mapfile -t attached < <("$fastboot" devices | awk '$2 == "fastboot" {print $1}')
+[[ ${#attached[@]} == 1 && ${attached[0]} == "$serial" ]] || die "need exactly the pinned fastboot phone"
+getvar() { timeout 10 "$fastboot" -s "$serial" getvar "$1" 2>&1 | sed -n "s/^$1: *//p" | sed -n 1p; }
+[[ $(getvar product) == dipper && $(getvar unlocked) == yes ]] || die "wrong product or locked bootloader"
+[[ $(getvar partition-size:boot) == 0x4000000 ]] || die "boot partition is not the measured 64 MiB"
+[[ -z $(getvar current-slot) && -z $(getvar has-slot:boot) ]] || die "unexpected A/B slot reports"
+echo "Phone: dipper, pinned serial $serial, unlocked, single 64 MiB boot"
+echo "Old userdata label: omamobile-root; new image: omamobile-dipper"
+echo "Will erase userdata, then write boot. Recovery: fastboot boot $rescue"
+echo "fastboot -s <pinned-serial> flash userdata $sparse"
+echo "fastboot -s <pinned-serial> flash boot $padded"
+echo "Then RAM-boot rescue and read back the whole boot partition; no automatic normal reboot."
+receipt=$(sha256sum "$images/boot.img" "$rootfs" "$firstboot" "$rescue" \
+  "$backup/SHA256SUMS" "$known_hosts" | sha256sum | cut -d' ' -f1)
+if ((dry)); then
+  printf '%s %s\n' "$serial" "$receipt" > "$work/dry-run.receipt"
+  chmod 600 "$work/dry-run.receipt"
+  echo "Dry run: no phone write; saved a receipt for these exact inputs"
+  exit 0
+fi
+[[ $(cat "$work/dry-run.receipt" 2>/dev/null) == "$serial $receipt" ]] ||
+  die "run --dry-run with these exact files and serial before writing"
+read -r -p 'Type dipper to erase userdata and flash boot: ' answer
+[[ $answer == dipper ]] || die "not confirmed; nothing written"
+[[ $(getvar product) == dipper && $(getvar unlocked) == yes ]] || die "phone changed before write"
+"$fastboot" -s "$serial" flash userdata "$sparse" || die "userdata flash failed; do not boot"
+[[ $(getvar product) == dipper ]] || die "phone changed after userdata write; do not boot"
+"$fastboot" -s "$serial" flash boot "$padded" || die "boot flash failed; use buttons and RAM rescue"
+"$fastboot" -s "$serial" boot "$rescue" || die "RAM rescue failed; use buttons and retry"
+expected=$(sha256sum "$padded" | cut -d' ' -f1)
+ssh_rescue() {
+  local seconds=$1; shift
+  timeout "$seconds" ssh -F /dev/null -i "$key" -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
+    -o HostKeyAlias=dipper-ram-rescue -o ConnectTimeout=3 root@172.16.42.1 "$@"
+}
+for _ in $(seq 1 60); do
+  observed=$(ssh_rescue 10 \
+    'for s in /sys/class/block/*/uevent; do grep -qx PARTNAME=boot "$s" && { d=${s%/uevent}; [ "$(cat "$d/ro")" = 1 ] || exit 3; sha256sum "/dev/${d##*/}"; exit; }; done; exit 4' 2>/dev/null | cut -d' ' -f1) && break
+  sleep 2
+done
+[[ $observed == "$expected" ]] || die "boot readback failed or hash differs; stay in rescue and do not normal-boot"
+root_label=$(ssh_rescue 180 \
+  'for s in /sys/class/block/*/uevent; do grep -qx PARTNAME=userdata "$s" && { d=${s%/uevent}; [ "$(cat "$d/ro")" = 1 ] || exit 3; dumpe2fs -h "/dev/${d##*/}" 2>/dev/null | sed -n "s/^Filesystem volume name: *//p"; e2fsck -fn "/dev/${d##*/}" >/dev/null 2>&1 || exit 5; exit; }; done; exit 4') ||
+  die "userdata read-only label or filesystem check failed; stay in rescue"
+[[ $root_label == omamobile-dipper ]] || die "userdata label is not omamobile-dipper; stay in rescue"
+echo "Verified full boot hash and read-only userdata ext4 in RAM rescue. Phone stays in rescue."

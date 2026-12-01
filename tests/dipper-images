@@ -5,7 +5,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 r=$t/repo k=$t/kernel
-mkdir -p "$r/bin" "$r/tools/dipper" "$r/device/dipper" "$k/arch/arm64/boot/dts/qcom" "$k/images"
+mkdir -p "$r/bin" "$r/tools/dipper" "$r/device/dipper" "$k/arch/arm64/boot/dts/qcom" "$k/include/config" "$k/images"
 cp bin/omamobile "$r/bin/"
 cp tools/dipper/build-boot.py "$r/tools/dipper/"
 printf 'DEVICE="${DEVICE:-dipper}"\nSRC_DIR=/nonexistent\n' > "$r/omamobile.conf"
@@ -25,6 +25,7 @@ EOF
 printf 'kernel' > "$k/arch/arm64/boot/Image"
 printf '\xd0\x0d\xfe\xedfake-dtb' > "$k/arch/arm64/boot/dts/qcom/sdm845-xiaomi-dipper.dtb"
 printf 'ramdisk' > "$k/initramfs.cpio.lz4"
+printf '7.3.0-dipper-test\n' > "$k/include/config/kernel.release"
 run() { (cd "$r" && KERNEL_OUT=$k bin/omamobile "$@") > "$t/log" 2>&1; }
 run images || { cat "$t/log"; exit 1; }
 [[ $(cat "$k/images/DEVICE") == dipper && -s "$k/images/boot.img" ]]

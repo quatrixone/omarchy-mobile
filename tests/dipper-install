@@ -1,0 +1,160 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline single-slot install fixture: every fastboot call is fake.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export PATH="$PATH:/usr/sbin:/sbin"
+for tool in mkfs.ext4 debugfs zstd ssh-keygen; do
+  command -v "$tool" >/dev/null || { echo "skip: no $tool"; exit 0; }
+done
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+r=$t/repo
+mkdir -p "$r/tools/dipper" "$r/device/dipper" "$r/packages/omamobile-firstboot/bin" \
+  "$t/images" "$t/backup" "$t/rescue" "$t/rootdir/etc/omamobile" "$t/rootdir/root/.ssh" \
+  "$t/rootdir/usr/share/omamobile/rootfs" "$t/bin"
+cp tools/install-phone "$r/tools/"
+cp tools/dipper/install-phone tools/dipper/build-boot.py "$r/tools/dipper/"
+cp packages/omamobile-firstboot/bin/omamobile-firstboot "$r/packages/omamobile-firstboot/bin/"
+cp device/dipper/device.conf "$r/device/dipper/"
+sed -i 's/^BOOT_METHOD=ram-only$/BOOT_METHOD=android-v1/; /^BOOT_IMAGES=/d; /^UFS_RW=/d' "$r/device/dipper/device.conf"
+cat >> "$r/device/dipper/device.conf" <<'EOF'
+INSTALL_SLOT=single
+BOOT_IMAGES=boot
+UFS_RW=userdata
+INITRAMFS_ROOT_LABEL=omamobile-dipper
+INITRAMFS_ROOT_MODE=persistent-development
+INITRAMFS_USB_RECOVERY=no
+EOF
+printf 'dipper\n' > "$t/images/DEVICE"
+printf '7.3.0-dipper-test\n' > "$t/images/KERNEL_RELEASE"
+printf 'omamobile-root\n' > "$t/backup/userdata-label.txt"
+printf 'rescue' > "$t/rescue/boot.img"
+(cd "$t/rescue" && sha256sum boot.img > SHA256SUMS)
+for i in $(seq -w 1 83); do printf x > "$t/backup/p$i.img.gz"; done
+printf x > "$t/backup/boot.img.gz"
+(cd "$t/backup" && sha256sum *.img.gz > SHA256SUMS)
+ssh-keygen -q -t ed25519 -N '' -f "$t/key" >/dev/null
+public=$(cat "$t/key.pub")
+hash=$(printf '%s\n' secret | openssl passwd -6 -stdin)
+printf 'USERNAME=testuser\nPASSWORD_HASH=%s\nHOSTNAME=dipper\nTIMEZONE=UTC\nSSH_KEY=%s\n' "$hash" "$public" > "$t/firstboot.conf"
+chmod 600 "$t/firstboot.conf"
+printf 'dipper-ram-rescue ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake\n' > "$t/known_hosts"
+printf 'device: dipper (omamobile-device-dipper)\nkernel modules: 7.3.0-dipper-test (tarball sha256 test)\n' > "$t/rootdir/usr/share/omamobile/rootfs/MANIFEST"
+truncate -s 32M "$t/root.img"
+mkfs.ext4 -q -L omamobile-dipper -d "$t/rootdir" "$t/root.img"
+zstd -q -f "$t/root.img" -o "$t/root.img.zst"
+(cd "$t" && sha256sum root.img.zst > root.img.zst.sha256)
+python3 - "$t" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+policy = {'etc/omamobile-root-label': b'omamobile-dipper\n',
+          'etc/omamobile-root-mode': b'persistent-development\n',
+          'etc/omamobile-usb-recovery': b'no\n',
+          'etc/omamobile-ufs-rw': b'userdata\n'}
+def entry(name, content):
+    n = name.encode() + b'\0'
+    fields = [1, 0o100644, 0, 0, 1, 0, len(content), 0, 0, 0, 0, len(n), 0]
+    h = b'070701' + b''.join(f'{v:08x}'.encode() for v in fields)
+    a = h + n
+    a += bytes(-len(a) % 4)
+    a += content
+    return a + bytes(-len(a) % 4)
+data = b''.join(entry(n, v) for n, v in policy.items()) + entry('TRAILER!!!', b'')
+(p / 'ramdisk').write_bytes(data)
+(p / 'kernel').write_bytes(b'kernel')
+(p / 'dtb').write_bytes(b'\xd0\x0d\xfe\xedtest')
+PY
+python3 tools/dipper/build-boot.py --kernel "$t/kernel" --dtb "$t/dtb" --ramdisk "$t/ramdisk" --out "$t/images" >/dev/null
+cat > "$t/bin/lz4" <<'EOF'
+#!/bin/sh
+cat "$2"
+EOF
+cat > "$t/bin/img2simg" <<'EOF'
+#!/bin/sh
+cp "$1" "$2"
+EOF
+cat > "$t/bin/fastboot" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$TEST_LOG"
+[[ $1 == devices ]] && { printf 'FAKE123\tfastboot\n'; [[ -z ${SECOND_PHONE:-} ]] || printf 'OTHER\tfastboot\n'; exit 0; }
+[[ $1 == -s && $2 == FAKE123 ]] || exit 3
+shift 2
+if [[ $1 == getvar ]]; then
+  case $2 in
+    product) echo "product: ${FAKE_PRODUCT:-dipper}" >&2 ;;
+    unlocked) echo 'unlocked: yes' >&2 ;;
+    partition-size:boot) echo 'partition-size:boot: 0x4000000' >&2 ;;
+  esac
+fi
+[[ $1 == flash && ${FAIL_FLASH:-} == "$2" ]] && exit 17
+exit 0
+EOF
+cat > "$t/bin/ssh" <<'EOF'
+#!/bin/bash
+if [[ " $* " == *PARTNAME=userdata* ]]; then
+  printf '%s\n' "${FAKE_ROOT_LABEL:-omamobile-dipper}"
+  exit 0
+fi
+[[ -z ${BAD_HASH:-} ]] && sha256sum "$TEST_WORK/boot-padded.img" || printf '%064d  boot\n' 0
+EOF
+chmod +x "$t/bin/"*
+export PATH="$t/bin:$PATH" TEST_LOG="$t/fastboot.log" TEST_WORK="$t/work"
+args=(--device dipper --images "$t/images" --rootfs "$t/root.img.zst" \
+  --backup "$t/backup" --rescue "$t/rescue/boot.img" --serial FAKE123 \
+  --ssh-key "$t/key" --known-hosts "$t/known_hosts" \
+  --firstboot-conf "$t/firstboot.conf" --work "$t/work")
+"$r/tools/install-phone" "${args[@]}" --verify-only > "$t/out" 2>&1 || { cat "$t/out"; exit 1; }
+[[ ! -s $TEST_LOG ]]
+if printf 'dipper\n' | "$r/tools/install-phone" "${args[@]}" > "$t/out" 2>&1; then
+  echo 'not ok - wrote without a matching dry run' >&2; exit 1
+fi
+grep -q 'run --dry-run' "$t/out"
+! grep -q ' flash ' "$TEST_LOG"
+: > "$TEST_LOG"
+printf 'dipper\n' | "$r/tools/install-phone" "${args[@]}" --dry-run > "$t/out" 2>&1 || { cat "$t/out"; exit 1; }
+! grep -q ' flash ' "$TEST_LOG"
+grep -q 'Dry run: no phone write' "$t/out"
+printf 'dipper\n' | "$r/tools/install-phone" "${args[@]}" > "$t/out" 2>&1 || { cat "$t/out"; exit 1; }
+calls=$(awk '$3 == "flash" {print $3, $4} $3 == "boot" {print $3}' "$TEST_LOG")
+[[ $calls == $'flash userdata\nflash boot\nboot' ]] || { cat "$TEST_LOG"; exit 1; }
+grep -q 'Verified full boot hash and read-only userdata ext4' "$t/out"
+: > "$TEST_LOG"
+if SECOND_PHONE=1 "$r/tools/install-phone" "${args[@]}" --dry-run > "$t/out" 2>&1; then
+  echo 'not ok - accepted two fastboot phones' >&2; exit 1
+fi
+! grep -q ' flash ' "$TEST_LOG"
+: > "$TEST_LOG"
+if FAKE_PRODUCT=other "$r/tools/install-phone" "${args[@]}" --dry-run > "$t/out" 2>&1; then
+  echo 'not ok - accepted another product' >&2; exit 1
+fi
+! grep -q ' flash ' "$TEST_LOG"
+: > "$TEST_LOG"
+if printf 'dipper\n' | FAIL_FLASH=userdata "$r/tools/install-phone" "${args[@]}" > "$t/out" 2>&1; then
+  echo 'not ok - accepted a failed userdata write' >&2; exit 1
+fi
+[[ $(awk '$3 == "flash" {print $4}' "$TEST_LOG") == userdata ]]
+: > "$TEST_LOG"
+if printf 'dipper\n' | BAD_HASH=1 "$r/tools/install-phone" "${args[@]}" > "$t/out" 2>&1; then
+  echo 'not ok - accepted a bad boot readback' >&2; exit 1
+fi
+grep -q 'boot readback failed' "$t/out"
+: > "$TEST_LOG"
+if printf 'dipper\n' | FAKE_ROOT_LABEL=omamobile-root "$r/tools/install-phone" "${args[@]}" > "$t/out" 2>&1; then
+  echo 'not ok - accepted old userdata after flashing' >&2; exit 1
+fi
+grep -q 'userdata label is not omamobile-dipper' "$t/out"
+printf '7.3.0-other-kernel\n' > "$t/images/KERNEL_RELEASE"
+: > "$TEST_LOG"
+if "$r/tools/install-phone" "${args[@]}" --dry-run > "$t/out" 2>&1; then
+  echo 'not ok - accepted root modules for another kernel' >&2; exit 1
+fi
+grep -q 'root image modules do not match' "$t/out"
+[[ ! -s $TEST_LOG ]]
+printf '7.3.0-dipper-test\n' > "$t/images/KERNEL_RELEASE"
+sed -i 's/^omamobile-root$/omamobile-dipper/' "$t/backup/userdata-label.txt"
+if "$r/tools/install-phone" "${args[@]}" --dry-run > "$t/out" 2>&1; then
+  echo 'not ok - accepted an unrecorded old-root identity' >&2; exit 1
+fi
+grep -q 'recorded old omamobile-root label' "$t/out"
+echo 'ok - Dipper dry run writes nothing; attended order, full boot readback and userdata ext4 are checked'
