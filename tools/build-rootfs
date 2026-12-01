@@ -155,6 +155,7 @@ repo=$outrel/repo/aarch64
 release=$(cat "$KERNEL_OUT/include/config/kernel.release")
 modules=$KERNEL_OUT/modules-$release.tar.zst
 [[ -f $modules ]] || alarm_die "no $modules: run KERNEL_OUT=$KERNEL_OUT bin/omamobile modules"
+[[ -r $modules ]] || alarm_die "$modules is not readable by this builder"
 
 name=omamobile-rootfs-$DEVICE-$VERSION-aarch64
 out=$ROOT/$outrel
@@ -172,6 +173,8 @@ cleanup() {
 trap cleanup EXIT
 
 alarm_fetch
+modules_sha=$(sha256sum < "$modules" | cut -d' ' -f1) || alarm_die "cannot hash $modules"
+alarm_sha=$(sha256sum < "$ALARM_TARBALL" | cut -d' ' -f1) || alarm_die "cannot hash $ALARM_TARBALL"
 image=$(alarm_build_image "$ROOT")
 volume=omamobile-rootfs-target-$$
 docker volume create "$volume" >/dev/null
@@ -185,8 +188,8 @@ docker run --rm --privileged --platform linux/arm64 \
   -v "$volume:/target" -v "$work:/out" -v "$ALARM_CACHE/pkg:/var/cache/pacman/pkg" \
   -e VERSION="$VERSION" -e DEVICE="$DEVICE" -e DEVICE_PACKAGE="$DEVICE_PACKAGE" \
   -e ROOTFS_PACKAGES="$ROOTFS_PACKAGES" -e ROOTFS_LABEL="$ROOTFS_LABEL" -e KERNEL_PACKAGE="$KERNEL_PACKAGE" \
-  -e KERNEL_RELEASE="$release" -e MODULES_SHA256="$(sha256sum < "$modules" | cut -d' ' -f1)" \
-  -e GIT_COMMIT="$commit" -e ALARM_SHA256="$(sha256sum < "$ALARM_TARBALL" | cut -d' ' -f1)" \
+  -e KERNEL_RELEASE="$release" -e MODULES_SHA256="$modules_sha" \
+  -e GIT_COMMIT="$commit" -e ALARM_SHA256="$alarm_sha" \
   -e OMARCHY_CHANNEL="$OMARCHY_CHANNEL" -e CHANNEL="$CHANNEL" -e ALLOW_MISSING="$ALLOW_MISSING" \
   -e INSTALL_LINK="$INSTALL_LINK" \
   "$image" bash /src/rootfs/build-inside
