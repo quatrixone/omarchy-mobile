@@ -1,14 +1,17 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Xiaomi Mi 8 (`dipper`) single-slot install plan
 
-Status (2026-12-01): **development installer implemented off this plan branch;
+Status (2026-12-02): **development installer implemented off this plan branch;
 first install is incomplete and no installed-system boot is verified.** During
 the authorized install attempt, fastboot reported all 12 sparse `userdata`
 chunks written successfully. The installer then stopped at its post-write
 product check, before writing `boot`; no post-write userdata label or filesystem
-readback was obtained. After a host USB reset, the phone stopped enumerating and
-needs physical reconnection before recovery can continue. The published device
-descriptor remains `BOOT_METHOD=ram-only`. The
+readback was obtained. The Proxmox USB host now reports descriptor errors and
+does not enumerate the phone; its USB root hub cannot switch port power. The
+phone needs a physical power cycle before recovery can continue. The local
+installer has an offline-tested `--resume-boot-only` path that checks the
+existing `userdata` read-only from RAM rescue before writing only `boot`. The
+published device descriptor remains `BOOT_METHOD=ram-only`. The
 maintainer accepted the recorded 2026-11-19 hand flash, permits read-only NFS
 boots, and requires every future write to use project tools. This plan does
 not authorize a phone operation.
