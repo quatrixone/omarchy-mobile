@@ -5,6 +5,93 @@ Facts only, each read off the phone. Captures remain outside the repository
 because they contain device identifiers and Wi-Fi keys; this file records only
 the facts needed for review.
 
+## 2026-12-09 — charger, deterministic WLAN, and what sensors and cameras still need
+
+All of this was done on the installed root with no partition write: modules
+built against the running kernel's build tree and loaded, and units installed
+on the root. The kernel and `boot` are unchanged.
+
+### Charger
+
+`/sys/class/power_supply` was empty. The cause was a kernel config symbol, not
+missing hardware or device tree: PMI8998's `charger@1000` is `okay` with
+`compatible = "qcom,pmi8998-charger"` and already carries
+`io-channels` / `io-channel-names = "usbin_i", "usbin_v"`, but
+`CONFIG_CHARGER_QCOM_SMB2` was not set. With `qcom_smbx.ko` built and loaded
+the probe deferred on `Couldn't get usbin_v IIO channel`, because PMI8998's
+`adc@4500` (`qcom,pmi8998-rradc`) had no driver bound either. With
+`qcom-spmi-rradc.ko` loaded as well, both bind:
+
+    /sys/class/power_supply/pmi8998-charger
+    POWER_SUPPLY_TYPE=USB  STATUS=Full  HEALTH=Good  ONLINE=1
+    CURRENT_MAX=500000
+
+Both modules are installed under `/lib/modules/<release>/kernel` and listed in
+`/etc/modules-load.d/omamobile-battery.conf`; they come back after a reboot.
+
+This is the charger, not a gauge. The RRADC's channels are `usbin_i`,
+`dcin_i`, `batt_id`, `batt` (temperature), `pmi8998_skin`, `pmi8998_die`,
+`chg`, `usbin_v`, `dcin_v` and `gpio`. There is no VBAT channel, so charge
+level and battery voltage are still unavailable, and `tools/phone-smoke`
+still reports `battery: skip`, since it looks for a supply of type `Battery`.
+A charge level would need a PMI8998 FG Gen3 driver, which mainline does not
+have.
+
+### WLAN, and why it was not deterministic
+
+Wi-Fi came up on some boots and not others. On SDM845 the WCN3990's firmware
+lives in the modem image, so `ath10k_snoc` needs the modem's QMI services.
+Masking `rmtfs` and rebooting made that plain: `4080000.remoteproc` stayed
+`offline`, no `wlan0` appeared, and `ath10k_snoc` never probed
+`18800000.wifi` — the node's only line was `Adding to iommu group 11` at
+0.33 s. With `rmtfs` back, the modem runs and `wlan0` returns, with
+`qmi fw_version` at 14.4 s and `htt-ver ... cal file` at 17.5 s.
+
+The race is that udev loads `ath10k_snoc` at boot, before the modem has
+started, and when the QMI lookup fails the driver gives up permanently rather
+than retrying. The modem makes the race easy to lose: it crash-loops under
+the read-only EFS this phone runs, logging `fatal error without message`,
+`port failed halt` and `MBA booted without debug policy, loading mpss` about
+every 43 s until a boot happens to settle.
+
+Holding the driver back until the modem is up fixes it. On the phone that is
+`/etc/modprobe.d/omamobile-dipper-wlan.conf` with `blacklist ath10k_snoc`,
+`/usr/bin/omamobile-dipper-wlan-up`, which waits for the modem's remoteproc to
+stay `running` for five seconds (45 tries, then loads anyway so a phone with
+no modem is no worse off), and a `omamobile-dipper-wlan.service` ordered
+`After=rmtfs.service`. Two consecutive reboots then brought `wlan0` up, and
+the smoke run below reports Wi-Fi `ok`.
+
+These three files are not owned by a package yet. They belong in
+`omamobile-device-dipper`, whose published version is 0.1.17 on the device
+package branch; this branch still carries 0.1.5, so the packaging is not done
+here.
+
+### Sensors and cameras
+
+Neither is a missing package. There is no SLPI node in the device tree at
+all, so the sensors would need the remoteproc and its fastrpc path described
+first, with `hexagonrpcd` on top. `camss@acb3000` and `cci@ac4a000` are both
+`status = "disabled"`, the CCI's two I2C buses have no sensor nodes under
+them, and `/dev/video0` and `/dev/video1` are the Venus encoder and decoder,
+not a camera. Both are device-tree work, so neither can be done without a new
+boot image.
+
+### Smoke
+
+`tools/phone-smoke` with these changes in place: every required check `ok`,
+Wi-Fi `ok`, display, GPU, session, lock, touch, buttons, Bluetooth, sound and
+thermal `ok`. `battery`, `sensors` and `cameras` are `skip` for the reasons
+above, and `boot` is `skip` because the phone has no slots.
+
+The one `not ok` is new kernel errors: ten
+`arm-smmu 15000000.iommu: Unhandled context fault` at 10.81 s with
+`FSR = 0x402 [Format=2 TF]` and SIDs `0x880` and `0xc88`, immediately after
+`qcom,fastrpc remoteproc-cdsp:glink-edge...: no reserved DMA memory for
+FASTRPC`. That is the CDSP's fastrpc path with no reserved region in this
+board's device tree, not the display or the GPU; nothing on the phone uses
+that path today.
+
 ## 2026-12-08 — unauthorized boot writes during touch-latency work
 
 Twelve `fastboot flash boot` writes were made on this date while chasing the
