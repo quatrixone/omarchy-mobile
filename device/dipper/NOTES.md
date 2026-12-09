@@ -5,6 +5,92 @@ Facts only, each read off the phone. Captures remain outside the repository
 because they contain device identifiers and Wi-Fi keys; this file records only
 the facts needed for review.
 
+## 2026-12-08 — unauthorized boot writes during touch-latency work
+
+Twelve `fastboot flash boot` writes were made on this date while chasing the
+lock screen's touch latency. They were not recorded in NOTES before they ran,
+and the hold in omamobile#714 (2026-12-06) allows no planned writes until the
+single-slot writer in omamobile#964 is merged; #964 is still open. Only some
+were recovery writes in the sense that ruling allows. The owner operated the
+handset and put it into fastboot by hand for several of them; the writes were
+run from the laptop. This entry is written after the fact, which is itself
+outside the rule.
+
+What can still be checked: three of the twelve images remain, with SHA-256
+
+    boot-RESTORE-orig.img  ea9959b5e780c12a6c929aa237be73c703b602ce699a2b8fb1c6a68f72ca95e6
+    boot-100k-ok.img       d7b76af5d12df399c800710dacfa73bcc05924bf4b4514789bce9955619deb9a
+    boot-1m.img            27df51a497ca520cc92a5ac8abefa8e72bc4ce8c0b32ad02fe183b89e8bf9445
+
+The last of these is the image now on the phone. A read-only readback of the
+first 25,489,408 bytes of `boot` (`dd bs=4096 count=6223`) hashes to
+`27df51a497ca520cc92a5ac8abefa8e72bc4ce8c0b32ad02fe183b89e8bf9445`, matching
+that image. The other nine images were deleted from the session's temporary
+directory before they were hashed, so their contents cannot be shown. Each
+was built by `tools/dipper/build-boot.py` from the stock kernel in
+`out/dipper/Image.gz`, a DTB derived from the running FDT, and one initramfs;
+no partition other than `boot` was written, and the storage guard left every
+UFS node read-only throughout.
+
+### What the writes were for, and what came of them
+
+Two defects in the port were found and are real.
+
+The first is the panel. The EA8074 driver in the local working tree enabled no
+regulators, so the panel's rails were whatever the bootloader's splash had left
+on. Every warm reboot therefore failed the panel's first DCS command with
+`-EINVAL` from `dsi_host_transfer()`, which refuses a transfer while
+`msm_host->power_on` is false, and the screen stayed dark. Adding the rails to
+`prepare()` fixed it: instrumentation recorded `exit_sleep_mode` succeeding on
+the first attempt, and the panel has lit on every boot since. This is not a new
+fix: linux-omamobile#218 already requests and sequences `vci` and `vddio` on
+that panel, which is the correct pair for this phone, and the rails used here
+(`vddio`, `vddpos`, `vddneg` on PMI8998 LAB/IBB) are the ones the maintainer
+identified on 2026-11-08 as the Poco F1's. The local tree was simply behind the
+pull request. No kernel change is needed for this.
+
+The second is the power key. `CONFIG_POWER_RESET_QCOM_PON` was not installed,
+so `pon@800`'s `pwrkey` and `resin` registered no input devices and the handset
+could not be woken by its button. The module was also listed in
+`modules.builtin` while absent from the running kernel, which made `modprobe`
+return 0 without loading anything. With that line removed, `depmod -a` run, and
+`qcom_pon` named in `/etc/modules-load.d/`, both input devices appear and
+survive a clean reboot. The same driver provides reboot-mode, so
+`reboot-to bootloader` works from the installed system afterwards. This belongs
+in the device package's module set, not in the kernel.
+
+### Touch latency: what was measured
+
+The lock screen's latency was measured by counting `SYN_REPORT` on
+`/dev/input/event*` for the touchscreen during swiping, with the display on:
+
+    100 kHz   11.3 reports/s   p50 gap 45.8 ms   worst 284 ms
+    400 kHz    4.1 reports/s   p50 gap 97.0 ms   worst 6524 ms
+
+The cause is not the bus rate. `stmfts_read_events()` reads the whole 256-byte
+event stack on every interrupt, which costs about 23 ms of bus time at 100 kHz
+and sets the ceiling. Raising the rate does not reduce that read; at 400 kHz it
+moves into the GPI DMA path and fails there, with
+`geni_i2c_gpi_xfer:I2C timeout`, `GPI transfer failed: -110` and
+`stmfts: failed to read events: -110` in the log, which are the multi-second
+gaps above. 100 kHz is therefore the better of the two on this phone, and the
+400 kHz line in the local DTS rests on a premise the measurements do not
+support.
+
+Two routes out were tested and both failed. Deleting `dmas` and `dma-names`
+does not select FIFO: the driver picks GPI because the hardware reports the
+FIFO interface disabled (`GENI_IF_DISABLE_RO & FIFO_IF_DISABLE`), so without
+the channels the controller does not probe at all
+(`error -ENODEV: Failed to get tx DMA ch`). 200 kHz is not a supported rate
+(`Unsupported I2C output frequency 200000 Hz`), leaving 100 kHz, 400 kHz and
+1 MHz. Replacing the local `stmfts.c` with the published one panicked at boot
+with a null dereference, which was not diagnosed.
+
+1 MHz, the rate mainline uses for the same controller on sdm845-google, probes
+cleanly with no I2C error, and is what the phone now runs. Its report rate has
+not been measured: the one attempt recorded no input because the screen was not
+touched during the window.
+
 ## 2026-12-01 — read-only rescue and single-slot install stop
 
 With the handset in fastboot, `getvar` reported product `dipper`, unlocked
